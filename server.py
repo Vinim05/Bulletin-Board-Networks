@@ -244,8 +244,6 @@ def join_group(username, group_identifier): #joins a user to a specific group
             for msg in group["messages"][-2:] #gets the last two messages in the group
         ]
 
-        group["members"].add(username)
-
         #register membership
         group["members"].add(username) #adds the user to the group's member list
 
@@ -283,7 +281,7 @@ def join_public(username):
         previous_users = sorted(public_members)
         recent_messages = [
             {key: msg[key] for key in ("id", "sender", "date", "subject")}
-            for msg in [m for m in messages if m["sender"] != username][-2:]
+            for msg in messages[-2:]
         ]
         public_members.add(username)
     return {
@@ -295,8 +293,15 @@ def join_public(username):
 
 
 def send_json(client_socket, data, public=False, group_id=None):
-    message = json.dumps(data) + "\n" #converts dict to JSON
-    client_socket.sendall(message.encode("utf-8")) #converts to bytes and sends 
+    message = (json.dumps(data) + "\n").encode("utf-8") #converts dict to JSON string and encodes it to bytes
+
+    with lock: #locks the shared data to prevent concurrent access
+        socket_lock = send_locks.get(client_socket) #retrieves the lock for the client socket
+    if socket_lock is None: #if the lock is not found, the client has disconnected
+        client_socket.sendall(message) #sends the message to the client socket without locking
+    else:
+        with socket_lock: #locks the client socket to prevent concurrent access
+            client_socket.sendall(message) #sends the message to the client socket
 
 def recieve_json(client_file): #receives a JSON message from the client and converts it to a Python dictionary
     line = client_file.readline() #reads a line from the client file
@@ -308,7 +313,6 @@ def recieve_json(client_file): #receives a JSON message from the client and conv
         return request if request is not None else {}
     except json.JSONDecodeError:
         return {} #handled as an invalid request without closing the connection
-    return json.loads(line) #returns the JSON message as a Python dictionary
 
 def handle_client(client_socket, client_address): #handles communication with a connected client
     client_file = client_socket.makefile("r", encoding="utf-8") #creates a file-like object for reading from the socket
@@ -373,7 +377,7 @@ def handle_client(client_socket, client_address): #handles communication with a 
                 else: #if the requested username is available, set the username_available flag to True
                     username_available = True
 
-                    previous_users = list(clients.keys()) #gets a list of all previously connected users
+                    previous_users = sorted(public_members) #gets a sorted list of all connected users
 
                     recent_messages = [ #gets the most recent messages
                         {
@@ -386,6 +390,7 @@ def handle_client(client_socket, client_address): #handles communication with a 
                     ]
 
                     clients[requested_username] = client_socket #registers the client socket with the requested username
+                    public_members.add(requested_username) #adds the requested username to the set of public members
                     username = requested_username #sets the username variable to the requested username
 
             if not username_available: #if the requested username is not available, send an error message to the client
@@ -426,19 +431,47 @@ def handle_client(client_socket, client_address): #handles communication with a 
 
             request_type = request.get("type") #gets the request type from the client's request
 
-            if request_type == "post": #if the request type is "post", the client wants to post a message to the message board
+
+            if request_type == "join": #if the request type is "join", the client wants to join the public message board
+                result, error = join_public(username)
+
+                if error: #if there is an error joining the public message board, send an error message to the client
+                    send_json(client_socket, {
+                        "type": "error",
+                        "request": "join",
+                        "message": error
+                    })
+                    continue
+
+                send_json(client_socket, result)
+
+                broadcast({ #broadcasts a message to all connected clients that a new user has joined the public message board
+                    "type": "user_joined",
+                    "username": username
+                }, exclude=username)
+
+            elif request_type == "post": #if the request type is "post", the client wants to post a message to the public message board
+                with lock: #locks the shared data to prevent concurrent access
+                    is_public_member = username in public_members #checks if the user is a member of the public message board
+
+                if not is_public_member: #if the user is not a member of the public message board, send an error message to the client
+                    send_json(client_socket, { #sends an error message to the client
+                        "type": "error",
+                        "message": "Join the public board first."
+                    })
+                    continue
                 subject = request.get("subject")
                 content = request.get("content")
 
                 if not isinstance(subject, str) or not subject.strip(): #if the subject is not a string or is empty, send an error message to the client
-                    send_json(client_socket, {
+                    send_json(client_socket, { #sends an error message to the client
                         "type": "error",
                         "message": "Subject cannot be empty."
                     })
                     continue
 
                 if not isinstance(content, str) or not content.strip(): #if the content is not a string or is empty, send an error message to the client
-                    send_json(client_socket, {
+                    send_json(client_socket, { #sends an error message to the client
                         "type": "error",
                         "message": "Message content cannot be empty."
                     })
@@ -479,12 +512,10 @@ def handle_client(client_socket, client_address): #handles communication with a 
                 send_json(client_socket, { #sends a confirmation message to the client
                     "type": "group_joined",
                     "group": result["id"],
-                    "group": result["id"],
                     "name": result["name"],
                     "members": result["members"],
-                    "recent_messages": result["recent_messages"]
-                    "recent_messages": result["recent_messages"]
-                })
+                    "recent_messages": result["recent_messages"]  
+                    })
 
                 group_broadcast( #broadcasts a message to all members of the group
                     result["id"],
@@ -567,6 +598,16 @@ def handle_client(client_socket, client_address): #handles communication with a 
                 })
 
             elif request_type == "users": #if the request type is "users", the client wants to get a list of all connected users
+                with lock: #locks the shared data to prevent concurrent access
+                    is_public_member = username in public_members #checks if the user is a member of the public message board
+
+                if not is_public_member: #if the user is not a member of the public message board, send an error message to the client
+                    send_json(client_socket, {
+                        "type": "error",
+                        "message": "Join the public board first."
+                    })
+                    continue
+
                 send_json(client_socket, {
                     "type": "user_list",
                     "users": get_users()
@@ -596,6 +637,14 @@ def handle_client(client_socket, client_address): #handles communication with a 
 
 
             elif request_type == "message": #if the request type is "message", the client wants to get a specific message from the message board
+                with lock: #locks the shared data to prevent concurrent access
+                    is_public_member = username in public_members #checks if the user is a member of the public message board
+                if not is_public_member: #if the user is not a member of the public message board, send an error message to the client
+                    send_json(client_socket, {
+                        "type": "error",
+                        "message": "Join the public board first."
+                    })
+                    continue
                 message_id = request.get("message_id")
 
                 try:
@@ -620,12 +669,30 @@ def handle_client(client_socket, client_address): #handles communication with a 
                         "message": message
                     })
 
-            elif request_type == "leave": #if the request type is "leave", the client wants to leave the message board
+            
+            elif request_type == "leave":
+                with lock:
+                    was_public_member = username in public_members
+                    public_members.discard(username)
+
+                if not was_public_member:
+                    send_json(client_socket, {
+                        "type": "error",
+                        "request": "leave",
+                        "message": "Not a public board member."
+                    })
+                    continue
+
                 send_json(client_socket, {
                     "type": "left",
                     "message": "Left the public board. Still connected to the server."
                 })
-                broadcast({"type": "user_left", "username": username})
+
+                broadcast({
+                    "type": "user_left",
+                    "username": username
+                })
+
 
             elif request_type == "groupleave": #if the request type is "groupleave", the client wants to leave a specific group
                 group_identifier = request.get("group")
@@ -671,6 +738,8 @@ def handle_client(client_socket, client_address): #handles communication with a 
         if username is not None:
             with lock:
                 clients.pop(username, None) #removes the client from the clients dictionary
+                was_public_member = username in public_members
+                public_members.discard(username) #removes the user from the public members set
 
 
                 #remove user from groups
@@ -682,10 +751,11 @@ def handle_client(client_socket, client_address): #handles communication with a 
                         left_groups.append(group_id)
 
 
-            broadcast({ #sends a message to all connected clients that the user has left
-                "type": "user_left",
-                "username": username
-            })
+            if was_public_member: #if the user was a member of the public message board, broadcast a message to all connected clients that the user has left
+                broadcast({
+                    "type": "user_left",
+                    "username": username
+                })
 
             for group_id in left_groups: #sends a message to all members of the groups that the user has left
                 group_broadcast(
