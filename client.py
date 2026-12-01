@@ -297,7 +297,6 @@ def handle_command(client_socket, command, joined, join_reply, disconnected, reg
     else:
         print("Invalid command.")
 
-
 def main():
     client_socket = None
     receiver = None
@@ -379,12 +378,12 @@ def main():
             print("\nClosing client.")
             break
 
-    #close the socket and give the receiver time to finish
+#close the socket and give the receiver time to finish
     if client_socket is not None:
         close_connection(client_socket)
     if receiver is not None:
         receiver.join(timeout=2)
 
-
+        
 if __name__ == "__main__":
     main()
