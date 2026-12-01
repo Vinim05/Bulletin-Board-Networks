@@ -11,8 +11,9 @@ clients = {} #maps usernames
 messages = [] #stores messages
 next_message_id = 1 #gives messages an ID
 
-groups = {
-    1: {
+#groups IDs, members, and messages
+groups = { 
+    1: { 
         "name": "Group 1",
         "members": set(),
         "messages": []
@@ -42,100 +43,101 @@ groups = {
 lock = threading.Lock() #protects shared data
 
 def broadcast(data, exclude=None): #sends data to all clients except the excluded one
-    with lock:
+    
+    with lock: #locks the shared data to prevent concurrent access
         recipients = [
-            client_socket
-            for username, client_socket in clients.items()
-            if username != exclude
+            client_socket #sends data to all clients except the excluded one
+            for username, client_socket in clients.items() #gets the socket for each username
+            if username != exclude #exclude the sender from the broadcast
         ]
     for client_socket in recipients:
         try:
-            send_json(client_socket, data)
+            send_json(client_socket, data) #sends the data to the client socket
         except OSError:
             pass #ignores errors if client has disconnected
 
-def group_broadcast(group_id, data, exclude=None):
-    with lock:
-        recipients = [
-            clients[username]
-            for username in groups[group_id]["members"]
-            if username in clients and username != exclude
+def group_broadcast(group_id, data, exclude=None): #broadcasts data to all members of a specific group except the excluded one
+    with lock: #locks the shared data to prevent concurrent access
+        recipients = [ 
+            clients[username] #gets the socket for each username in the group
+            for username in groups[group_id]["members"] #gets the members of the group
+            if username in clients and username != exclude #excludes the sender from the broadcast
         ]
     for client_socket in recipients:
         try: 
-            send_json(client_socket, data)
+            send_json(client_socket, data) #sends the data to the client socket
         except OSError:
-            pass
+            pass #ignores errors if client has disconnected
 
-def post_message(username, subject, content):
+def post_message(username, subject, content): #posts a message to the message board
     global next_message_id #lets function update counter defined outside it
 
     with lock: #prevents concurrent threads from assigning same message ID
         message = {
-            "id": next_message_id,
-            "sender": username,
+            "id": next_message_id, #assigns a unique ID to the message
+            "sender": username, #records who sent the message
             "date": datetime.now().isoformat( #records when message was posted
                 timespec="seconds"
             ),
-            "subject": subject,
-            "content": content
+            "subject": subject, #records the subject of the message
+            "content": content #records the content of the message
         }
 
         messages.append(message) #stores the entire message
         next_message_id += 1
 
     broadcast({ #sends a summary to all connected users except sender
-        "type": "new_message",
-        "message": {
-            "id": message["id"],
-            "sender": message["sender"],
-            "date": message["date"],
-            "subject": message["subject"]
+        "type": "new_message", #indicates the type of message
+        "message": { 
+            "id": message["id"], #records the unique ID of the message
+            "sender": message["sender"], #records who sent the message
+            "date": message["date"], #records the date and time of the message
+            "subject": message["subject"] #records the subject of the message
         }
     }, exclude=username)
     return message
 
-def post_group_message(username, group_identifier, subject, content):
-    group_id = find_group(group_identifier)
+def post_group_message(username, group_identifier, subject, content): #posts a message to a specific group
+    group_id = find_group(group_identifier) #finds the group ID by its identifier
 
-    if group_id is None:
+    if group_id is None: #if the group ID is not found, returns an error message
         return None, "Group not found."
 
-    global next_message_id
+    global next_message_id #global to allow the function to update the message ID counter
 
     with lock:
-        group = groups[group_id]
+        group = groups[group_id] #retrieves the group data using the group ID
 
         #check if the user belongs in the group
-        if username not in group["members"]:
+        if username not in group["members"]: 
             return None, "You aren't a member of this group."
 
         #create message
         message = {
-            "id": next_message_id,
-            "sender": username,
-            "date": datetime.now().isoformat(
-                timespec="seconds"
+            "id": next_message_id, #assigns a unique ID to the message
+            "sender": username, #records who sent the message
+            "date": datetime.now().isoformat( #records when message was posted
+                timespec="seconds" #records the time with seconds precision
             ),
-            "subject": subject,
-            "content": content
+            "subject": subject, #records the subject of the message
+            "content": content #records the content of the message
         }
 
         #store message privately in group
         group["messages"].append(message)
-        next_message_id += 1
+        next_message_id += 1 #increment the message ID counter
 
     #notify members of group
     group_broadcast(
         group_id,
         {
-            "type": "new_group_message"
-            "group": group_id,
+            "type": "new_group_message", #indicates the type of message
+            "group": group_id, #indicates the group ID where the message was posted
             "message": {
-                "id": message["sender"],
-                "sender": message["sender"],
-                "date": message["date"],
-                "subject": message["subject"]
+                "id": message["id"], #assigns a unique ID to the message
+                "sender": message["sender"], #records who sent the message
+                "date": message["date"], #records when message was posted
+                "subject": message["subject"] #records the subject of the message
             }
         },
         exclude=username
@@ -145,127 +147,129 @@ def post_group_message(username, group_identifier, subject, content):
 
 def get_message(message_id): #gets a message by its ID
     with lock:
-        for message in messages:
-            if message["id"] == message_id:
+        for message in messages: #iterates through all messages
+            if message["id"] == message_id: #checks if the message ID matches the requested ID
                 return message.copy() #returns a copy of the message to avoid accidental modification
     return None
 
-def get_group_message(username, group_identifier, message_id):
-    group_id = find_group(group_identifier)
+def get_group_message(username, group_identifier, message_id): #gets a message from a specific group by its ID
+    group_id = find_group(group_identifier) 
 
-    if group_id is None:
+    if group_id is None: #returns an error if the group ID is not found
         return None, "Grouo not found."
 
     with lock:
-        group = groups[group_id]
+        group = groups[group_id] #retrieves the group data using the group ID
 
         #only members can get group messages
-        if username not in group["members"]:
-            return None, "You aren't a member of this group."
+        if username not in group["members"]: #checks if the user is a member of the group
+            return None, "You aren't a member of this group." #returns an error if the user is not a member of the group
 
-        for message in group["messages"]:
-            if message["id"] == message_id:
-                return message.copy(), None
+        for message in group["messages"]: #iterates through all messages in the group
+            if message["id"] == message_id: #checks if the message ID matches the requested ID
+                return message.copy(), None #returns a copy of the message to avoid accidental modification
 
     return None, "Message not found."
 
-def get_users():
+def get_users(): #gets the list of all connected users
     with lock:
         return list(clients.keys()) #returns a list of usernames
 
-def get_group_users(username, group_identifier):
-    group_id = find_group(group_identifier)
+def get_group_users(username, group_identifier): #gets the list of users in a specific group
+    group_id = find_group(group_identifier) #retrieves the group ID using the group identifier
 
-    if group_id is None:
-        return None, "group not found."
+    if group_id is None: #returns an error if the group ID is not found
+        return None, "group not found." #returns an error if the group is not found
 
-    with lock: 
-        group = groups[group_id]
+    with lock: #locks the shared data to prevent concurrent access
+        group = groups[group_id] #retrieves the group data using the group ID
 
-        if username not in group["members"]:
-            return None, "You are not a member of this group"
+        if username not in group["members"]: #checks if the user is a member of the group
+            return None, "You are not a member of this group" #returns an error if the user is not a member of the group
 
         return sorted(group["members"]), None
 
-def get_groups():
+def get_groups(): #gets the list of all groups
     with lock:
-        group_list = []
+        group_list = [] #initializes an empty list to store group information
 
-        for group_id, group in groups.items():
+        for group_id, group in groups.items(): #iterates through all groups and their IDs
             group_list.append({
-                "id": group_id,
-                "name": group["name"],
+                "id": group_id, #appends the group ID to the list
+                "name": group["name"], #appends the group name to the list
             })
 
         return group_list
 
-def find_group(group_identifier):
+def find_group(group_identifier): #finds a group by its ID or name
     #Accept numeric group ID
     try:
-        group_id = int(group_identifier):
-        return group_id if group_id in groups else None
+        group_id = int(group_identifier) #converts the group identifier to an integer
+        return group_id if group_id in groups else None #returns the group ID if it exists, otherwise returns None
 
-    except(ValueError, TypeError):
+    except(ValueError, TypeError): #catches exceptions if the group identifier is not a valid integer
         pass
 
     #accept group names
-    if isinstance(group_identifier, str):
-        for group_id, group in groups.items():
-            if group["name"].lower() == group_identifier.lower():
-                return group_id
+    if isinstance(group_identifier, str): #checks if the group identifier is a string
+        for group_id, group in groups.items(): #iterates through all groups and their IDs
+            if group["name"].lower() == group_identifier.lower(): #checks if the group name matches the group identifier (case-insensitive)
+                return group_id #returns the group ID if a match is found
 
     return None
 
-def join_group(username, group_identifier):
+def join_group(username, group_identifier): #joins a user to a specific group
     group_id = find_group(group_identifier)
 
-    if group_id is None:
+    if group_id is None: #returns an error if the group ID is not found
         return None, "group_not_found"
 
-    with lock:
+    with lock: #locks the shared data to prevent concurrent access
         group = groups[group_id]
 
-        if username in group["members"]:
-            return None, "You are already a member"
+        if username in group["members"]: #checks if the user is already a member of the group
+            return None, "You are already a member" #returns an error if the user is already a member
 
         #capture existing users and messages
         previous_members = list(group["members"])
 
         recent_messages = [
             {
-                "id": msg["id"]
-                "sender": msg["sender"]
-                "date": msg["date"]
-                "subject": msg["subject"]
+                "id": msg["id"], #assigns a unique ID to the message
+                "sender": msg["sender"], #records who sent the message
+                "date": msg["date"], #records when message was posted
+                "subject": msg["subject"] #records the subject of the message
             }
-            for msg in group["messages"][-2]
+            for msg in group["messages"][-2:] #gets the last two messages in the group
         ]
 
         #register membership
+        group["members"].add(username) #adds the user to the group's member list
 
+        #return group info, previous members, and recent messages
         result = {
-            "id": group_id,
-            "name": group["name"],
-            "members": previous_members,
-            "recent_messages": recent_messages
+            "id": group_id, #assigns the group ID to the result
+            "name": group["name"], #assigns the group name to the result
+            "members": previous_members, #assigns the list of previous members to the result
+            "recent_messages": recent_messages #assigns the list of recent messages to the result
         }
 
 
     return result, None
 
-def leave_group(username, group_identifier):
+def leave_group(username, group_identifier): #removes a user from a specific group
     group_id = find_group(group_identifier)
 
-    if group_id is None:
-        return None, "Group not found"
+    if group_id is None: #returns an error if the group ID is not found
+        return None, "Group not found" #returns an error if the group ID is not found
 
-    with lock:
-        group = groups[group_id]
+    with lock: #locks the shared data to prevent concurrent access
+        group = groups[group_id] #retrieves the group data using the group ID
 
-        if username not in group["members"]:
-            return None, "You are not a member of this group."
+        if username not in group["members"]: #checks if the user is a member of the group
+            return None, "You are not a member of this group." #returns an error if the user is not a member of the group
 
-        group["members"].remove(username)
+        group["members"].remove(username) #removes the user from the group's member list
 
     return group_id, None
 
@@ -273,99 +277,97 @@ def send_json(client_socket, data): #sends a Python dictionary as JSON to the cl
     message = json.dumps(data) + "\n" #converts dict to JSON
     client_socket.sendall(message.encode("utf-8")) #converts to bytes and sends 
 
-'''This function expects a file-like object created with client_socket.makefile("r", encoding="utf-8").
-   It reads one line at a time and converts it into a Python dictionary.'''
-def recieve_json(client_file):
-    line = client_file.readline()
+def recieve_json(client_file): #receives a JSON message from the client and converts it to a Python dictionary
+    line = client_file.readline() #reads a line from the client file
 
-    if not line:
+    if not line: #if the line is empty, the client has disconnected
         return None
-    return json.loads(line)
+    return json.loads(line) #returns the JSON message as a Python dictionary
 
-def handle_client(client_socket, client_address):
-    client_file = client_socket.makefile("r", encoding="utf-8")
-    username = None
+def handle_client(client_socket, client_address): #handles communication with a connected client
+    client_file = client_socket.makefile("r", encoding="utf-8") #creates a file-like object for reading from the socket
+    username = None #initializes the username variable
 
-    try:
-        send_json(client_socket, {
-            "type": "username_required"
+    try: 
+        send_json(client_socket, { #sends a message to the client requesting a username
+            "type": "username_required" 
         })
 
         # STEP 1: Register the client
-        while username is None:
-            request = recieve_json(client_file)
+        while username is None: #while the username is not set, keep requesting a username from the client
+            request = recieve_json(client_file) #receives a JSON message from the client
 
-            if request is None:
-                return
+            if request is None: #if the request is None, the client has disconnected
+                return #disconnects the client
 
-            if not isinstance(request, dict):
-                send_json(client_socket, {
+            if not isinstance(request, dict): #if the request is not a dictionary, send an error message to the client
+                send_json(client_socket, { 
                     "type": "error",
                     "message": "Invalid request."
                 })
                 continue
 
-            if request.get("type") != "join":
+            if request.get("type") != "join": #if the request type is not "join", send an error message to the client
                 send_json(client_socket, {
                     "type": "error",
                     "message": "Please provide a username."
                 })
                 continue
 
-            requested_username = request.get("username")
+            requested_username = request.get("username") #gets the requested username from the client's request
 
-            if not isinstance(requested_username, str):
+            if not isinstance(requested_username, str): #if the requested username is not a string, send an error message to the client
                 send_json(client_socket, {
                     "type": "error",
                     "message": "Invalid username."
                 })
                 continue
 
-            requested_username = requested_username.strip()
+            requested_username = requested_username.strip() #removes leading and trailing whitespace from the requested username
 
-            if not requested_username:
+            if not requested_username: #if the requested username is empty, send an error message to the client
                 send_json(client_socket, {
                     "type": "error",
                     "message": "Username cannot be empty."
                 })
                 continue
 
-            with lock:
-                if requested_username in clients:
-                    username_available = False
-                else:
+            with lock: #locks the shared data to prevent concurrent access
+                if requested_username in clients: #checks if the requested username is already taken
+                    username_available = False #sets the username_available flag to False
+                else: #if the requested username is available, set the username_available flag to True
                     username_available = True
 
-                    previous_users = list(clients.keys())
+                    previous_users = list(clients.keys()) #gets a list of all previously connected users
 
-                    recent_messages = [
+                    recent_messages = [ #gets the most recent messages
                         {
-                            "id": msg["id"],
-                            "sender": msg["sender"],
-                            "date": msg["date"],
-                            "subject": msg["subject"]
+                            "id": msg["id"], #assigns a unique ID to the message
+                            "sender": msg["sender"], #records who sent the message
+                            "date": msg["date"], #records when message was posted
+                            "subject": msg["subject"] #records the subject of the message
                         }
-                        for msg in messages[-2:]
+                        for msg in messages[-2:] #gets the last two messages in the message list
                     ]
 
-                    clients[requested_username] = client_socket
-                    username = requested_username
+                    clients[requested_username] = client_socket #registers the client socket with the requested username
+                    username = requested_username #sets the username variable to the requested username
 
-            if not username_available:
+            if not username_available: #if the requested username is not available, send an error message to the client
                 send_json(client_socket, {
                     "type": "error",
                     "message": "Username is already taken."
                 })
                 continue
 
-            send_json(client_socket, {
+            send_json(client_socket, { #sends a confirmation message to the client
                 "type": "joined",
                 "username": username,
                 "users": previous_users,
                 "recent_messages": recent_messages
             })
 
-            broadcast({
+            broadcast({ #broadcasts a message to all connected clients
                 "type": "user_joined",
                 "username": username
             }, exclude=username)
@@ -373,57 +375,57 @@ def handle_client(client_socket, client_address):
             print(f"{username} joined from {client_address}")
 
         #Handle requests from registered clients
-        while True:
-            request = recieve_json(client_file)
+        while True: #while the client is connected, keep receiving requests from the client
+            request = recieve_json(client_file) #receives a JSON message from the client
 
-            if request is None:
+            if request is None: #if the request is None, the client has disconnected
                 break
 
-            if not isinstance(request, dict):
+            if not isinstance(request, dict): #if the request is not a dictionary, send an error message to the client
                 send_json(client_socket, {
                     "type": "error",
                     "message": "Invalid request."
                 })
                 continue
 
-            request_type = request.get("type")
+            request_type = request.get("type") #gets the request type from the client's request
 
-            if request_type == "post":
+            if request_type == "post": #if the request type is "post", the client wants to post a message to the message board
                 subject = request.get("subject")
                 content = request.get("content")
 
-                if not isinstance(subject, str) or not subject.strip():
+                if not isinstance(subject, str) or not subject.strip(): #if the subject is not a string or is empty, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": "Subject cannot be empty."
                     })
                     continue
 
-                if not isinstance(content, str) or not content.strip():
+                if not isinstance(content, str) or not content.strip(): #if the content is not a string or is empty, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": "Message content cannot be empty."
                     })
                     continue
 
-                message = post_message(
+                message = post_message( #posts the message to the message board
                     username,
                     subject.strip(),
                     content.strip()
                 )
 
-                send_json(client_socket, {
+                send_json(client_socket, { #sends a confirmation message to the client
                     "type": "message_posted",
                     "message_id": message["id"]
                 })
 
-            elif request_type == "groups":
+            elif request_type == "groups": #if the request type is "groups", the client wants to get a list of all groups
                 send_json(client_socket, {
                     "type": "group_list",
                     "groups": get_groups()
                 })
 
-            elif request_type == "groupjoin":
+            elif request_type == "groupjoin": #if the request type is "groupjoin", the client wants to join a specific group
                 group_identifier = request.get("group")
 
                 result, error = join_group(
@@ -431,21 +433,22 @@ def handle_client(client_socket, client_address):
                     group_identifier
                 )
 
-                if error:
+                if error: #if there is an error joining the group, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": error
                     })
                     continue
-                send_json(client_socket, {
+
+                send_json(client_socket, { #sends a confirmation message to the client
                     "type": "group_joined",
-                    "group": result["id"]
+                    "group": result["id"],
                     "name": result["name"],
                     "members": result["members"],
-                    "recent_messages": results["recent_messages"]
+                    "recent_messages": result["recent_messages"]
                 })
 
-                group_broadcast(
+                group_broadcast( #broadcasts a message to all members of the group
                     result["id"],
                     {
                         "type": "group_user_joined",
@@ -455,83 +458,84 @@ def handle_client(client_socket, client_address):
                     exclude=username
                 )
 
-            elif request_type == "grouppost":
+            elif request_type == "grouppost": #if the request type is "grouppost", the client wants to post a message to a specific group
                 group_identifier = request.get("group")
                 subject = request.get("subject")
                 content = request.get("content")
 
-                if not isinstance(subject, str) or not subject.strip():
+                if not isinstance(subject, str) or not subject.strip(): #if the subject is not a string or is empty, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": "Subject cannot be empty."
                     })
                     continue
 
-                if not isinstance(content, str) or not content.strip():
+                if not isinstance(content, str) or not content.strip(): #if the content is not a string or is empty, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": "Message content cannot be empty."
                     })
                     continue
 
-                message, error = post_group_message(
+                message, error = post_group_message( #posts the message to the specific group
                     username,
                     group_identifier,
                     subject.strip(),
                     content.strip()
                 )
 
-                if error:
-                    send_json(client_socket, {
-                        "type": "error",
-                        "message": error
+                if error: #if there is an error posting the message to the group, send an error message to the client
+                    send_json(client_socket, { 
+                        "type": "error", #sends an error message to the client
+                        "message": error #includes the error message
                     })
                     continue
 
                 send_json(client_socket, {
-                    "type": "group_message_posted",
-                    "group": find_group(group_identifier),
-                    "message_id": message["id"]
+                    "type": "group_message_posted", #sends a confirmation message to the client
+                    "group": find_group(group_identifier), #includes the group ID where the message was posted
+                    "message_id": message["id"] #includes the unique ID of the posted message
                 })
 
-            elif request_type == "groupmessage":
+            elif request_type == "groupmessage": #if the request type is "groupmessage", the client wants to get a specific message from a group
                 group_identifier = request.get("group")
                 message_id = request.get("message_id")
 
-                try: 
+                try: #converts the message ID to an integer
                     message_id = int(message_id)
-                except (ValueError, TypeError):
+                except (ValueError, TypeError): #if the message ID is not a valid integer, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": "Invalid message ID."
                     })
                     continue
-                message, error = get_group_message(
+                message, error = get_group_message( #gets the specific message from the group
                     username, 
                     group_identifier,
                     message_id
                 )
 
-                if error: 
+                if error: #if there is an error getting the message from the group, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": error
                     })
                     continue
-                send_json(client_socket, {
+
+                send_json(client_socket, { #sends the message content to the client
                     "type": "group_message_content",
                     "group": find_group(group_identifier),
                     "message": message
                 })
 
-            elif request_type == "users":
+            elif request_type == "users": #if the request type is "users", the client wants to get a list of all connected users
                 send_json(client_socket, {
                     "type": "user_list",
                     "users": get_users()
                 })
 
             
-            elif request_type == "groupusers":
+            elif request_type == "groupusers": #if the request type is "groupusers", the client wants to get a list of users in a specific group
                 group_identifier = request.get("group")
 
                 users, error = get_group_users(
@@ -539,74 +543,74 @@ def handle_client(client_socket, client_address):
                     group_identifier
                 )
 
-                if error:
+                if error: #if there is an error getting the list of users in the group, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": error
                     })
                     continue
 
-                send_json(client_socket, {
+                send_json(client_socket, { #sends the list of users in the group to the client
                     "type": "group_user_list",
                     "group": find_group(group_identifier),
                     "users": users
                 })
 
 
-            elif request_type == "message":
+            elif request_type == "message": #if the request type is "message", the client wants to get a specific message from the message board
                 message_id = request.get("message_id")
 
                 try:
-                    message_id = int(message_id)
-                except (ValueError, TypeError):
+                    message_id = int(message_id) #converts the message ID to an integer
+                except (ValueError, TypeError): #if the message ID is not a valid integer, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": "Invalid message ID."
                     })
                     continue
 
-                message = get_message(message_id)
+                message = get_message(message_id) #gets the specific message from the message board
 
-                if message is None:
+                if message is None: #if the message is not found, send an error message to the client
                     send_json(client_socket, {
                         "type": "error",
                         "message": "Message not found."
                     })
                 else:
-                    send_json(client_socket, {
+                    send_json(client_socket, { #sends the message content to the client
                         "type": "message_content",
                         "message": message
                     })
 
-            elif request_type == "leave":
+            elif request_type == "leave": #if the request type is "leave", the client wants to leave the message board
                 send_json(client_socket, {
                     "type": "left",
                     "message": "Successfully left the board."
                 })
                 break
 
-            elif request_type == "groupleave":
+            elif request_type == "groupleave": #if the request type is "groupleave", the client wants to leave a specific group
                 group_identifier = request.get("group")
 
-                group_id, error = leave_group(
+                group_id, error = leave_group( #removes the user from the specific group
                     username,
                     group_identifier
                 )
 
-                if error:
+                if error: #if there is an error leaving the group, send an error message to the client
                     send_json(client_socket, {
                         "type": "error", 
                         "message": error
                     })
                     continue
 
-                send_json(client_socket, {
+                send_json(client_socket, { #sends a confirmation message to the client
                     "type": "group_left",
                     "group": group_id,
                     "message": "Successfully left the group"
                 })
 
-                group_broadcast(
+                group_broadcast( #broadcasts a message to all members of the group that the user has left
                     group_id,
                     {
                         "type": "group_user_left",
@@ -616,36 +620,36 @@ def handle_client(client_socket, client_address):
                 )
 
 
-            else:
+            else: #if the request type is unknown, send an error message to the client
                 send_json(client_socket, {
                     "type": "error",
                     "message": "Unknown request type."
                 })
 
-    except (ConnectionError, OSError, json.JSONDecodeError) as error:
+    except (ConnectionError, OSError, json.JSONDecodeError) as error: #catches connection errors, OS errors, and JSON decoding errors
         print(f"Connection error with {client_address}: {error}")
 
-    finally:
+    finally: #cleans up resources and notifies other clients when a client disconnects
         if username is not None:
             with lock:
-                clients.pop(username, None)
+                clients.pop(username, None) #removes the client from the clients dictionary
 
 
                 #remove user from groups
                 left_groups = []
 
-                for group_id, group in groups.items():
-                    if username in group["members"]:
+                for group_id, group in groups.items(): #iterates through all groups and their IDs
+                    if username in group["members"]: #checks if the user is a member of the group
                         group["members"].remove(username)
                         left_groups.append(group_id)
 
 
-            broadcast({
+            broadcast({ #sends a message to all connected clients that the user has left
                 "type": "user_left",
                 "username": username
             })
 
-            for group_id in left_groups:
+            for group_id in left_groups: #sends a message to all members of the groups that the user has left
                 group_broadcast(
                     group_id,
                     {
@@ -655,30 +659,30 @@ def handle_client(client_socket, client_address):
                     }
                 )
 
-            print(f"{username} disconnected")
+            print(f"{username} disconnected") #prints a message indicating that the user has disconnected
 
         client_file.close()
         client_socket.close()
 
 
-def start_server():
+def start_server(): #starts the server and listens for incoming connections
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     # creates a TCP socket, AF_INET = IPv4, 
 
-    server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) #allows the server to reuse the address
     server_socket.bind((HOST, PORT)) #attaches to port 5000
-    server_socket.listen() 
+    server_socket.listen() #listens for incoming connections
 
-    print(f"Server is listening on port {PORT}")
+    print(f"Server is listening on port {PORT}") #prints a message indicating that the server is listening
 
-    while True:
-        client_socket, client_address = server_socket.accept()
+    while True: #main server loop
+        client_socket, client_address = server_socket.accept() #accepts a new connection from a client
 
-        client_thread = threading.Thread(
-            target=handle_client, 
-            args= (client_socket, client_address)
+        client_thread = threading.Thread( #creates a new thread to handle the client connection
+            target=handle_client, #specifies the function to be executed in the thread
+            args= (client_socket, client_address) #passes the client socket and address as arguments
         )
-        client_thread.start()
+        client_thread.start() #starts the thread, allowing it to run concurrently with other threads
 
 
 if __name__ == "__main__":
